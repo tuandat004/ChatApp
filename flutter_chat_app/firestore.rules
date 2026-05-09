@@ -1,0 +1,96 @@
+rules_version = '2';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// FIRESTORE SECURITY RULES  —  ChatApp
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// WHY these rules matter:
+//  Without rules, any authenticated user can read/write any document.
+//  These rules enforce:
+//    1. Only authenticated users can read/write.
+//    2. Users can only write their own user document.
+//    3. Only conversation participants can read/write messages.
+//    4. Only the message sender can delete (soft-delete) a message.
+// ─────────────────────────────────────────────────────────────────────────────
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ─── Helper functions ──────────────────────────────────────────
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return request.auth.uid == uid;
+    }
+
+    function isParticipant(conversationData) {
+      return request.auth.uid in conversationData.participantIds;
+    }
+
+    // ─── USERS collection ─────────────────────────────────────────
+    // /users/{userId}
+    match /users/{userId} {
+      // Anyone signed in can READ any user profile (needed for search & avatars)
+      allow read: if isSignedIn();
+
+      // Only the owner can CREATE or UPDATE their own document
+      allow create: if isSignedIn() && isOwner(userId);
+      allow update: if isSignedIn() && isOwner(userId);
+
+      // Nobody can hard-delete a user document via client SDK
+      allow delete: if false;
+    }
+
+    // ─── CONVERSATIONS collection ─────────────────────────────────
+    // /conversations/{conversationId}
+    match /conversations/{conversationId} {
+      // Only participants can read, but allow checking if document exists (resource == null)
+      allow read: if isSignedIn()
+                  && (resource == null || isParticipant(resource.data));
+
+      // Allow create if the calling user is in participantIds
+      allow create: if isSignedIn()
+                    && request.auth.uid in request.resource.data.participantIds;
+
+      // Allow update only for participants (e.g. marking read, last message)
+      allow update: if isSignedIn()
+                    && isParticipant(resource.data);
+
+      // No hard deletes
+      allow delete: if false;
+
+      // ─── MESSAGES sub-collection ──────────────────────────────
+      // /conversations/{conversationId}/messages/{messageId}
+      match /messages/{messageId} {
+        // Only conversation participants can read messages
+        allow read: if isSignedIn()
+                    && isParticipant(get(/databases/$(database)/documents/conversations/$(conversationId)).data);
+
+        // Only a participant can create a message; senderId must match auth uid
+        allow create: if isSignedIn()
+                      && isParticipant(get(/databases/$(database)/documents/conversations/$(conversationId)).data)
+                      && request.resource.data.senderId == request.auth.uid;
+
+        // Only the sender can soft-delete (update isDeleted field)
+        allow update: if isSignedIn()
+                      && resource.data.senderId == request.auth.uid;
+
+        // No hard deletes from the client
+        allow delete: if false;
+      }
+
+      // ─── TYPING sub-collection ────────────────────────────────
+      // /conversations/{conversationId}/typing/{userId}
+      match /typing/{userId} {
+        // Participants can read typing status of others
+        allow read: if isSignedIn()
+                    && isParticipant(get(/databases/$(database)/documents/conversations/$(conversationId)).data);
+
+        // Users can only write their own typing document
+        allow write: if isSignedIn() && isOwner(userId);
+      }
+    }
+  }
+}

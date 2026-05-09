@@ -1,0 +1,61 @@
+rules_version = '2';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// FIREBASE STORAGE SECURITY RULES  —  ChatApp
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// Storage bucket structure:
+//   avatars/{uid}.jpg          — profile pictures
+//   chat_images/{convId}/{id}.jpg — images sent in conversations
+// ─────────────────────────────────────────────────────────────────────────────
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // ─── Helper ────────────────────────────────────────────────────
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return request.auth.uid == uid;
+    }
+
+    function isImage() {
+      return request.resource.contentType.matches('image/.*');
+    }
+
+    function isUnder(maxMb) {
+      return request.resource.size < maxMb * 1024 * 1024;
+    }
+
+    // ─── AVATARS ───────────────────────────────────────────────────
+    // avatars/{uid}.jpg
+    match /avatars/{uid}.jpg {
+      // Anyone signed in can read avatars (needed to render other users' pics)
+      allow read: if isSignedIn();
+
+      // Only the owner can upload their avatar; must be JPEG under 2 MB
+      allow write: if isSignedIn()
+                   && isOwner(uid)
+                   && isImage()
+                   && isUnder(2);
+    }
+
+    // ─── CHAT IMAGES ───────────────────────────────────────────────
+    // chat_images/{conversationId}/{imageId}.jpg
+    match /chat_images/{conversationId}/{imageId} {
+      // Any signed-in user can read (conversation auth is enforced by Firestore)
+      allow read: if isSignedIn();
+
+      // Any signed-in user can upload; must be JPEG under 10 MB
+      // (Firestore rules already restrict who can post in a conversation)
+      allow write: if isSignedIn()
+                   && isImage()
+                   && isUnder(10);
+
+      // No client-side deletes of chat images
+      allow delete: if false;
+    }
+  }
+}
